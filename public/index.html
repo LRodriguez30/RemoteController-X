@@ -1,0 +1,216 @@
+<!doctype html>
+<html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>RemoteController</title>
+<style>
+:root{--bg:#101214;--s:#17191c;--s2:#202327;--line:#30343a;--t:#f0f2f4;--t2:#9299a3;--ac:#9cff00;--err:#ff5c5c}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--t);font:14px/1.4 "Segoe UI",system-ui,sans-serif;height:100vh}
+.center{display:grid;place-items:center;height:100%}.card{background:var(--s);border:1px solid var(--line);border-radius:8px;padding:24px;width:min(380px,92vw)}
+h1{font-size:20px;margin:0 0 4px}.m{color:var(--t2);font-size:12px}
+input{width:100%;background:var(--s2);border:1px solid var(--line);border-radius:6px;color:var(--t);padding:10px;margin:8px 0;font:inherit}
+input:focus{outline:none;border-color:var(--ac)}
+button{background:var(--s2);color:var(--t);border:1px solid var(--line);border-radius:6px;padding:9px 14px;cursor:pointer;font:inherit}
+button:hover{border-color:var(--ac)}button.p{background:var(--ac);border-color:var(--ac);color:#101214;font-weight:600}button.p:hover{background:#b4ff40}
+.err{color:var(--err);min-height:18px}.hide{display:none!important}.row{display:flex;gap:8px;justify-content:flex-end;margin-top:8px}
+#game{height:100%;display:flex;flex-direction:column}#bar{display:flex;gap:10px;align-items:center;padding:8px 12px;background:var(--s);border-bottom:1px solid var(--line)}
+#bar .sp{flex:1}.badge{background:var(--ac);color:#101214;border-radius:6px;padding:2px 10px;font-weight:700}
+#stage{flex:1;display:grid;place-items:center;background:#000;position:relative;min-height:0}video{width:100%;height:100%;object-fit:contain;background:#000}
+#wait{position:absolute;color:var(--t2)}
+#hostui{padding:28px;max-width:720px;margin:auto}.code{font-size:44px;font-weight:700;color:var(--ac);letter-spacing:6px}
+li{padding:6px 10px;background:var(--s2);border-radius:6px;margin:4px 0;list-style:none}ul{padding:0}
+.modal{position:fixed;inset:0;background:#000b;display:grid;place-items:center;z-index:9}.wide{width:min(640px,94vw);max-height:90vh;overflow:auto}
+#kgrid{display:grid;grid-template-columns:1fr 1fr;gap:6px;margin:12px 0}.kb{display:flex;justify-content:space-between;text-align:left}.kb b{color:var(--ac);font-weight:600}
+a.lk{color:var(--t2);font-size:12px;cursor:pointer;text-decoration:underline}
+</style></head><body>
+
+<div id="join" class="center hide"><div class="card">
+  <h1>RemoteController</h1><div class="m">Únete a la sala del anfitrión</div>
+  <input id="room" placeholder="Código de sala" maxlength="12" autocomplete="off" style="text-transform:uppercase;letter-spacing:3px">
+  <input id="name" placeholder="Tu nombre" maxlength="20">
+  <div class="err" id="jerr"></div><button class="p" id="go">Unirse</button>
+  <p><a class="lk" id="kopen0">Configurar teclas</a></p>
+</div></div>
+
+<div id="game" class="hide">
+  <div id="bar"><span class="badge" id="slot">J?</span><span id="gp" class="m">Teclado</span><span class="sp"></span>
+    <span class="m" id="lat">— ms</span><button id="kopen">Teclas</button><button id="snd">Sonido</button><button id="fs">Pantalla completa</button></div>
+  <div id="stage"><video id="v" autoplay muted playsinline></video><div id="wait">Esperando la pantalla del anfitrión…</div></div>
+</div>
+
+<div id="hostui" class="hide">
+  <h1>Anfitrión</h1>
+  <div id="keyform" class="card hide" style="margin:20px 0"><div class="m">Clave de anfitrión (HOST_KEY)</div>
+    <input id="hkey" type="password" autocomplete="off"><div class="err" id="herr"></div><button class="p" id="hgo">Entrar</button></div>
+  <div id="hostmain" class="hide">
+    <div class="m">Sala (compártela junto con la URL)</div><div class="code" id="code">····</div>
+    <p><button class="p" id="share">Compartir pantalla</button> <button id="stop" class="hide">Detener</button> <span class="m" id="hs"></span></p>
+    <h3>Jugadores</h3><ul id="plist"></ul><div class="m" id="hostApp"></div>
+  </div>
+</div>
+
+<div id="keys" class="modal hide"><div class="card wide">
+  <h1>Teclas</h1><div class="m">Pulsa una acción y luego la tecla nueva (Esc cancela). El mando físico usa el mapeo estándar.</div>
+  <div id="kgrid"></div><div class="row"><button id="kreset">Restablecer</button><button class="p" id="kclose">Listo</button></div>
+</div></div>
+
+<script>
+const $=id=>document.getElementById(id), isHost=location.pathname==='/host';
+const rtc={iceServers:[{urls:'stun:stun.l.google.com:19302'}]};
+const wsUrl=r=>`${location.protocol==='https:'?'wss':'ws'}://${location.host}/ws?role=${r}`;
+let ws, chain=Promise.resolve();
+const send=o=>ws&&ws.readyState===1&&ws.send(JSON.stringify(o));
+const serial=fn=>{chain=chain.then(fn).catch(console.error)};
+
+/* ================= ANFITRIÓN ================= */
+if(isHost){
+  $('hostui').classList.remove('hide');
+  const peers=new Map(), names=new Map(); let stream=null, hkey=localStorage.getItem('rc_hostkey')||'';
+  const draw=()=>{$('plist').innerHTML=[...names.values()].map(n=>`<li>J${n.slot} — ${n.name.replace(/</g,'&lt;')}</li>`).join('')||'<span class="m">Nadie conectado</span>'};
+  function connectHost(){
+    ws=new WebSocket(wsUrl('sharer'));
+    ws.onopen=()=>send({type:'auth',key:hkey});
+    ws.onclose=e=>{
+      if(e.code===4403){$('keyform').classList.remove('hide');$('hostmain').classList.add('hide');$('herr').textContent=hkey?'Clave incorrecta':'';localStorage.removeItem('rc_hostkey');}
+      else setTimeout(connectHost,2000);
+    };
+    ws.onmessage=e=>{const m=JSON.parse(e.data);
+      if(m.type==='room'){$('code').textContent=m.code;$('keyform').classList.add('hide');$('hostmain').classList.remove('hide');localStorage.setItem('rc_hostkey',hkey);}
+      else if(m.type==='host')$('hostApp').textContent=m.online?'App local conectada ✔':'App local NO conectada (abre RemoteController.exe)';
+      else if(m.type==='peers'){
+        peers.forEach(p=>p.close());peers.clear();names.clear();m.list.forEach(p=>names.set(p.id,p));draw();
+        if(stream){send({type:'sharing',active:true});names.forEach((_,id)=>offer(id));}
+      }
+      else if(m.type==='peer'){ if(m.joined){names.set(m.id,m);draw();if(stream)offer(m.id);} else{names.delete(m.id);peers.get(m.id)?.close();peers.delete(m.id);draw();} }
+      else if(m.type==='signal')serial(async()=>{const pc=peers.get(m.from);if(!pc)return;const d=m.data;
+        if(d.sdp)await pc.setRemoteDescription(d.sdp); else if(d.candidate)await pc.addIceCandidate(d.candidate);});
+    };
+  }
+  async function offer(id){
+    peers.get(id)?.close();
+    const pc=new RTCPeerConnection(rtc);peers.set(id,pc);
+    stream.getTracks().forEach(t=>pc.addTrack(t,stream));
+    pc.onicecandidate=e=>e.candidate&&send({type:'signal',to:id,data:{candidate:e.candidate}});
+    const s=pc.getSenders().find(s=>s.track&&s.track.kind==='video');
+    try{const p=s.getParameters();if(!p.encodings||!p.encodings.length)p.encodings=[{}];p.encodings[0].maxBitrate=8e6;p.degradationPreference='maintain-framerate';await s.setParameters(p);}catch{}
+    await pc.setLocalDescription(await pc.createOffer());
+    send({type:'signal',to:id,data:{sdp:pc.localDescription}});
+  }
+  function stopShare(){stream&&stream.getTracks().forEach(t=>t.stop());stream=null;peers.forEach(p=>p.close());peers.clear();
+    send({type:'sharing',active:false});$('share').classList.remove('hide');$('stop').classList.add('hide');$('hs').textContent='';}
+  $('share').onclick=async()=>{
+    try{stream=await navigator.mediaDevices.getDisplayMedia({video:{frameRate:{ideal:60}},audio:true});}catch(e){$('hs').textContent='Cancelado';return;}
+    const v=stream.getVideoTracks()[0];v.contentHint='motion';v.onended=stopShare;
+    send({type:'sharing',active:true});names.forEach((_,id)=>offer(id));
+    $('share').classList.add('hide');$('stop').classList.remove('hide');$('hs').textContent='Transmitiendo…';
+  };
+  $('stop').onclick=stopShare;
+  $('hgo').onclick=()=>{hkey=$('hkey').value;$('herr').textContent='';connectHost();};
+  connectHost();
+}
+/* ================= JUGADOR ================= */
+else{
+  $('join').classList.remove('hide');
+  const qs=new URLSearchParams(location.search);$('room').value=(qs.get('room')||'').toUpperCase();$('name').value=localStorage.getItem('rc_name')||'';
+  let room='',pname='',joined=false,started=false,pc=null;
+
+  /* ---- teclas configurables ---- */
+  const ACTIONS=[
+   ['UI.LY+','Stick izq ↑','KeyW'],['UI.LY-','Stick izq ↓','KeyS'],['UI.LX-','Stick izq ←','KeyA'],['UI.LX+','Stick izq →','KeyD'],
+   ['UI.RY+','Stick der ↑','KeyT'],['UI.RY-','Stick der ↓','KeyG'],['UI.RX-','Stick der ←','KeyF'],['UI.RX+','Stick der →','KeyH'],
+   ['UI.A','A','KeyJ'],['UI.B','B','KeyK'],['UI.X','X','KeyU'],['UI.Y','Y','KeyI'],
+   ['UI.LB','LB','KeyQ'],['UI.RB','RB','KeyE'],['UI.LT','LT (gatillo)','KeyZ'],['UI.RT','RT (gatillo)','KeyC'],
+   ['UI.DUp','D-Pad ↑','ArrowUp'],['UI.DDown','D-Pad ↓','ArrowDown'],['UI.DLeft','D-Pad ←','ArrowLeft'],['UI.DRight','D-Pad →','ArrowRight'],
+   ['UI.Start','Start','Enter'],['UI.Back','Back','Backspace'],['UI.LS','L3','KeyR'],['UI.RS','R3','KeyY']];
+  const defaults=()=>Object.fromEntries(ACTIONS.map(a=>[a[0],a[2]]));
+  let binds=defaults(), lookup={}, rebinding=null;
+  try{const s=JSON.parse(localStorage.getItem('rc_binds')||'{}');for(const k in s)if(k in binds&&typeof s[k]==='string')binds[k]=s[k];}catch{}
+  const rebuild=()=>{lookup={};for(const [n,c] of Object.entries(binds))if(c)(lookup[c]=lookup[c]||[]).push(n);};
+  const keyLabel=c=>({ArrowUp:'↑',ArrowDown:'↓',ArrowLeft:'←',ArrowRight:'→',Space:'Espacio',Backspace:'⌫'}[c]||c.replace(/^(Key|Digit)/,''));
+  const modalOpen=()=>!$('keys').classList.contains('hide');
+  function renderKeys(){
+    $('kgrid').innerHTML='';
+    ACTIONS.forEach(([n,label])=>{const b=document.createElement('button');b.className='kb';
+      b.innerHTML=`<span>${label}</span><b>${binds[n]?keyLabel(binds[n]):'—'}</b>`;
+      b.onclick=()=>{rebinding=n;b.querySelector('b').textContent='Pulsa una tecla…';};$('kgrid').append(b);});
+  }
+  const openKeys=()=>{releaseAll();renderKeys();$('keys').classList.remove('hide');};
+  $('kopen').onclick=$('kopen0').onclick=openKeys;
+  $('kclose').onclick=()=>{rebinding=null;$('keys').classList.add('hide');};
+  $('kreset').onclick=()=>{binds=defaults();localStorage.removeItem('rc_binds');rebuild();renderKeys();};
+  addEventListener('keydown',e=>{
+    if(!rebinding)return;
+    e.preventDefault();e.stopPropagation();
+    if(e.code!=='Escape'){for(const k in binds)if(binds[k]===e.code)binds[k]='';binds[rebinding]=e.code;
+      localStorage.setItem('rc_binds',JSON.stringify(binds));rebuild();}
+    rebinding=null;renderKeys();
+  },true);
+  rebuild();
+
+  /* ---- conexión ---- */
+  function connect(){
+    if(ws){ws.onclose=null;ws.close();}
+    ws=new WebSocket(wsUrl('player'));
+    ws.onopen=()=>send({type:'join',room,name:pname});
+    ws.onclose=()=>{if(!joined)return;$('wait').style.display='';$('wait').textContent='Reconectando…';$('v').srcObject=null;pc&&pc.close();pc=null;releaseLocal();setTimeout(connect,2000);};
+    ws.onmessage=e=>{const m=JSON.parse(e.data);
+      if(m.type==='error'){joined?($('wait').textContent=m.msg):($('jerr').textContent=m.msg);}
+      else if(m.type==='joined'){joined=true;$('join').classList.add('hide');$('game').classList.remove('hide');$('slot').textContent='J'+m.slot;
+        startInput();$('wait').textContent=m.hostOnline?'Esperando la pantalla del anfitrión…':'La app del anfitrión no está conectada…';}
+      else if(m.type==='host'){$('wait').textContent=m.online?'Esperando la pantalla del anfitrión…':'La app del anfitrión se desconectó…';}
+      else if(m.type==='sharing'&&!m.active){$('v').srcObject=null;$('wait').style.display='';$('wait').textContent='Esperando la pantalla del anfitrión…';}
+      else if(m.type==='pong')$('lat').textContent=Math.round(performance.now()-m.t)+' ms';
+      else if(m.type==='signal')serial(()=>onSignal(m.data));
+    };
+  }
+  $('go').onclick=()=>{
+    room=$('room').value.trim();pname=$('name').value.trim();if(!room)return;
+    localStorage.setItem('rc_name',pname);$('jerr').textContent='';joined=false;connect();
+  };
+  async function onSignal(d){
+    if(d.sdp&&d.sdp.type==='offer'){
+      pc&&pc.close();pc=new RTCPeerConnection(rtc);
+      pc.onicecandidate=e=>e.candidate&&send({type:'signal',data:{candidate:e.candidate}});
+      pc.ontrack=e=>{try{e.receiver.playoutDelayHint=0;}catch{}try{e.receiver.jitterBufferTarget=0;}catch{}
+        $('v').srcObject=e.streams[0];$('wait').style.display='none';};
+      await pc.setRemoteDescription(d.sdp);await pc.setLocalDescription(await pc.createAnswer());
+      send({type:'signal',data:{sdp:pc.localDescription}});
+    }else if(d.candidate&&pc)await pc.addIceCandidate(d.candidate);
+  }
+  $('snd').onclick=()=>{$('v').muted=!$('v').muted;$('snd').textContent=$('v').muted?'Sonido':'Silenciar';};
+  $('fs').onclick=()=>$('stage').requestFullscreen&&$('stage').requestFullscreen();
+
+  /* ---- entradas: ESTADO COMPLETO + latido (el host nunca depende de recibir el "soltar") ---- */
+  const BTN=['UI.A','UI.B','UI.X','UI.Y','UI.LB','UI.RB','UI.LT','UI.RT','UI.Back','UI.Start','UI.LS','UI.RS','UI.DUp','UI.DDown','UI.DLeft','UI.DRight'];
+  const kb={},gp={};let cur={},last='';
+  function flush(){
+    const m={};
+    new Set([...Object.keys(kb),...Object.keys(gp)]).forEach(n=>{const v=Math.max(kb[n]||0,gp[n]||0);if(v>0.01)m[n]=+v.toFixed(2);});
+    const j=JSON.stringify(m);if(j===last)return;last=j;cur=m;send({type:'state',s:m});
+  }
+  function releaseLocal(){for(const k in kb)delete kb[k];for(const k in gp)delete gp[k];last='';cur={};}
+  function releaseAll(){for(const k in kb)delete kb[k];for(const k in gp)delete gp[k];last='?';flush();}
+  function startInput(){
+    if(started)return;started=true;
+    const typing=e=>/^(INPUT|TEXTAREA)$/.test(e.target.tagName);
+    addEventListener('keydown',e=>{if(rebinding||modalOpen()||typing(e))return;const k=lookup[e.code];if(!k)return;e.preventDefault();if(e.repeat)return;k.forEach(n=>kb[n]=1);flush();});
+    addEventListener('keyup',e=>{const k=lookup[e.code];if(!k)return;e.preventDefault();k.forEach(n=>delete kb[n]);flush();});
+    addEventListener('blur',releaseAll);
+    document.addEventListener('visibilitychange',()=>document.hidden&&releaseAll());
+    setInterval(()=>{if(last&&last!=='{}'&&last!=='?')send({type:'state',s:cur});},250);          // latido mientras hay algo pulsado
+    setInterval(()=>send({type:'ping',t:performance.now()}),2000);
+    (function poll(){
+      const pad=[...navigator.getGamepads()].find(g=>g&&g.connected);
+      for(const k in gp)delete gp[k];
+      if(pad&&!modalOpen()){
+        $('gp').textContent='Mando: '+pad.id.slice(0,32);
+        pad.buttons.forEach((b,i)=>{if(BTN[i]){const v=i===6||i===7?b.value:(b.pressed?1:0);if(v>0.02)gp[BTN[i]]=v;}});
+        const ax=pad.axes.map(v=>Math.abs(v)<0.12?0:v);
+        if(ax[0]>0)gp['UI.LX+']=ax[0];else if(ax[0]<0)gp['UI.LX-']=-ax[0];
+        if(ax[1]<0)gp['UI.LY+']=-ax[1];else if(ax[1]>0)gp['UI.LY-']=ax[1];
+        if(ax[2]>0)gp['UI.RX+']=ax[2];else if(ax[2]<0)gp['UI.RX-']=-ax[2];
+        if(ax[3]<0)gp['UI.RY+']=-ax[3];else if(ax[3]>0)gp['UI.RY-']=ax[3];
+      }else if(!pad)$('gp').textContent='Teclado';
+      flush();requestAnimationFrame(poll);
+    })();
+  }
+}
+</script></body></html>

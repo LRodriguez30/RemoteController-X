@@ -1,0 +1,12 @@
+services:
+  - type: web
+    name: remotecontroller
+    runtime: node
+    rootDir: server
+    buildCommand: npm install
+    startCommand: npm start
+    envVars:
+      - key: HOST_KEY
+        generateValue: true
+      - key: ROOM
+        sync: false
