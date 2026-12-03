@@ -20,6 +20,7 @@ li{padding:6px 10px;background:var(--s2);border-radius:6px;margin:4px 0;list-sty
 .modal{position:fixed;inset:0;background:#000b;display:grid;place-items:center;z-index:9}.wide{width:min(640px,94vw);max-height:90vh;overflow:auto}
 #kgrid{display:grid;grid-template-columns:1fr 1fr;gap:6px;margin:12px 0}.kb{display:flex;justify-content:space-between;text-align:left}.kb b{color:var(--ac);font-weight:600}
 a.lk{color:var(--t2);font-size:12px;cursor:pointer;text-decoration:underline}
+select{background:var(--s2);color:var(--t);border:1px solid var(--line);border-radius:6px;padding:6px;font:inherit}
 </style></head><body>
 
 <div id="join" class="center hide"><div class="card">
@@ -43,6 +44,9 @@ a.lk{color:var(--t2);font-size:12px;cursor:pointer;text-decoration:underline}
   <div id="hostmain" class="hide">
     <div class="m">Sala (compártela junto con la URL)</div><div class="code" id="code">····</div>
     <p><button class="p" id="share">Compartir pantalla</button> <button id="stop" class="hide">Detener</button> <span class="m" id="hs"></span></p>
+    <p class="m">Calidad <select id="qual"><option value="720p60">720p · 60 fps (recomendado)</option><option value="1080p60">1080p · 60 fps</option><option value="720p30">720p · 30 fps</option></select>
+      Códec <select id="codec"><option value="">Auto</option><option value="H264">H264</option><option value="VP8">VP8</option></select></p>
+    <div class="m" id="bridge">Entrada directa: conectando…</div>
     <h3>Jugadores</h3><ul id="plist"></ul><div class="m" id="hostApp"></div>
   </div>
 </div>
@@ -54,7 +58,9 @@ a.lk{color:var(--t2);font-size:12px;cursor:pointer;text-decoration:underline}
 
 <script>
 const $=id=>document.getElementById(id), isHost=/^\/host\/?$/.test(location.pathname);
-const rtc={iceServers:[{urls:'stun:stun.l.google.com:19302'}]};
+let rtc={iceServers:[{urls:'stun:stun.l.google.com:19302'}]}, iceP=Promise.resolve();
+// STUN + TURN (credenciales temporales que entrega el servidor)
+const loadIce=room=>fetch('/ice?room='+encodeURIComponent(room)).then(r=>r.ok?r.json():null).then(j=>{if(j&&j.iceServers)rtc=j;}).catch(()=>{});
 const wsUrl=r=>`${location.protocol==='https:'?'wss':'ws'}://${location.host}/ws?role=${r}`;
 let ws, chain=Promise.resolve();
 const send=o=>ws&&ws.readyState===1&&ws.send(JSON.stringify(o));
@@ -64,8 +70,19 @@ const serial=fn=>{chain=chain.then(fn).catch(console.error)};
 if(isHost){
   $('hostui').classList.remove('hide');
   const peers=new Map(), names=new Map(); let stream=null, hkey=localStorage.getItem('rc_hostkey')||'';
-  const draw=()=>{$('plist').innerHTML=[...names.values()].map(n=>`<li>J${n.slot} — ${n.name.replace(/</g,'&lt;')}</li>`).join('')||'<span class="m">Nadie conectado</span>'};
-  let everAuthed=false;
+  const draw=()=>{$('plist').innerHTML=[...names.values()].map(n=>`<li>J${n.slot} — ${n.name.replace(/</g,'&lt;')} <span class="m">· video: ${n.vs||'—'}</span></li>`).join('')||'<span class="m">Nadie conectado</span>'};
+  let everAuthed=false, bridge=null, bridgeReady=false, bridgeStarted=false, curQ={w:1280,h:720,fps:60,br:4e6};
+  const dcs=new Map(), lastq={};
+  const Q={'720p60':{w:1280,h:720,fps:60,br:4e6},'1080p60':{w:1920,h:1080,fps:60,br:8e6},'720p30':{w:1280,h:720,fps:30,br:2.5e6}};
+  function notify(id){const dc=dcs.get(id);if(dc&&dc.readyState==='open')dc.send(JSON.stringify({t:bridgeReady?'ready':'down'}));}
+  // Puente local: la app WPF escucha en ws://localhost:8765; las entradas llegan directo (sin pasar por Render)
+  function connectBridge(){
+    try{bridge=new WebSocket('ws://localhost:8765');}catch{bridge=null;setTimeout(connectBridge,4000);return;}
+    const b=bridge;
+    b.onopen=()=>b.send(JSON.stringify({type:'auth',key:hkey}));
+    b.onmessage=e=>{if(JSON.parse(e.data).type==='ok'){bridgeReady=true;$('bridge').textContent='Entrada directa: activa ✔ (menos retraso)';dcs.forEach((_,id)=>notify(id));}};
+    b.onclose=()=>{bridgeReady=false;$('bridge').textContent='Entrada directa: no disponible (se usa el servidor)';dcs.forEach((_,id)=>notify(id));setTimeout(connectBridge,4000);};
+  }
   function showKey(msg){$('keyform').classList.remove('hide');$('hostmain').classList.add('hide');$('herr').textContent=msg||'';}
   function connectHost(){
     ws=new WebSocket(wsUrl('sharer'));
@@ -76,31 +93,45 @@ if(isHost){
       else showKey('No se pudo conectar con el servidor. Revisa la clave e inténtalo de nuevo.');
     };
     ws.onmessage=e=>{const m=JSON.parse(e.data);
-      if(m.type==='room'){everAuthed=true;$('code').textContent=m.code;$('keyform').classList.add('hide');$('hostmain').classList.remove('hide');localStorage.setItem('rc_hostkey',hkey);}
+      if(m.type==='room'){iceP=loadIce(m.code);if(!bridgeStarted){bridgeStarted=true;connectBridge();}everAuthed=true;$('code').textContent=m.code;$('keyform').classList.add('hide');$('hostmain').classList.remove('hide');localStorage.setItem('rc_hostkey',hkey);}
       else if(m.type==='host')$('hostApp').textContent=m.online?'App local conectada ✔':'App local NO conectada (abre RemoteController.exe)';
       else if(m.type==='peers'){
-        peers.forEach(p=>p.close());peers.clear();names.clear();m.list.forEach(p=>names.set(p.id,p));draw();
+        peers.forEach(p=>p.close());peers.clear();dcs.clear();names.clear();m.list.forEach(p=>names.set(p.id,p));draw();
         if(stream){send({type:'sharing',active:true});names.forEach((_,id)=>offer(id));}
       }
-      else if(m.type==='peer'){ if(m.joined){names.set(m.id,m);draw();if(stream)offer(m.id);} else{names.delete(m.id);peers.get(m.id)?.close();peers.delete(m.id);draw();} }
+      else if(m.type==='peer'){ if(m.joined){names.set(m.id,m);draw();if(stream)offer(m.id);} else{names.delete(m.id);peers.get(m.id)?.close();peers.delete(m.id);dcs.delete(m.id);delete lastq[m.id];draw();} }
       else if(m.type==='signal')serial(async()=>{const pc=peers.get(m.from);if(!pc)return;const d=m.data;
         if(d.sdp)await pc.setRemoteDescription(d.sdp); else if(d.candidate)await pc.addIceCandidate(d.candidate);});
     };
   }
   async function offer(id){
+    await iceP;
     peers.get(id)?.close();
     const pc=new RTCPeerConnection(rtc);peers.set(id,pc);
-    stream.getTracks().forEach(t=>pc.addTrack(t,stream));
+    pc.onconnectionstatechange=()=>{const n=names.get(id);if(n){n.vs=pc.connectionState;draw();}};
+    stream.getVideoTracks().forEach(t=>pc.addTrack(t,stream));
+    stream.getAudioTracks().forEach(t=>pc.addTrack(t,new MediaStream()));   // stream aparte: el video no espera al audio (sin sincronía A/V)
+    const dc=pc.createDataChannel('input',{ordered:false,maxRetransmits:0});dcs.set(id,dc);
+    dc.onopen=()=>notify(id);
+    dc.onmessage=e=>{let d;try{d=JSON.parse(e.data);}catch{return;}
+      if(d.p!==undefined){dc.send(JSON.stringify({p:d.p}));return;}                      // eco: mide la latencia directa
+      if(!bridgeReady||!bridge||bridge.readyState!==1||!d.s)return;
+      if(d.q<=(lastq[id]||0))return;lastq[id]=d.q;                                        // descarta paquetes viejos
+      const n=names.get(id);if(n)bridge.send(JSON.stringify({type:'state',slot:n.slot,s:d.s}));};   // el slot lo pone el servidor, no el jugador
+    const vt=pc.getTransceivers().find(t=>t.sender.track&&t.sender.track.kind==='video'),want=$('codec').value;
+    if(want&&vt&&vt.setCodecPreferences){const caps=RTCRtpSender.getCapabilities('video').codecs,pick=caps.filter(c=>c.mimeType==='video/'+want);
+      if(pick.length)vt.setCodecPreferences([...pick,...caps.filter(c=>!pick.includes(c))]);}
     pc.onicecandidate=e=>e.candidate&&send({type:'signal',to:id,data:{candidate:e.candidate}});
     const s=pc.getSenders().find(s=>s.track&&s.track.kind==='video');
-    try{const p=s.getParameters();if(!p.encodings||!p.encodings.length)p.encodings=[{}];p.encodings[0].maxBitrate=8e6;p.degradationPreference='maintain-framerate';await s.setParameters(p);}catch{}
+    try{const p=s.getParameters();if(!p.encodings||!p.encodings.length)p.encodings=[{}];p.encodings[0].maxBitrate=curQ.br;p.encodings[0].maxFramerate=curQ.fps;p.degradationPreference='maintain-framerate';await s.setParameters(p);}catch{}
     await pc.setLocalDescription(await pc.createOffer());
     send({type:'signal',to:id,data:{sdp:pc.localDescription}});
   }
-  function stopShare(){stream&&stream.getTracks().forEach(t=>t.stop());stream=null;peers.forEach(p=>p.close());peers.clear();
+  function stopShare(){stream&&stream.getTracks().forEach(t=>t.stop());stream=null;peers.forEach(p=>p.close());peers.clear();dcs.clear();
     send({type:'sharing',active:false});$('share').classList.remove('hide');$('stop').classList.add('hide');$('hs').textContent='';}
   $('share').onclick=async()=>{
-    try{stream=await navigator.mediaDevices.getDisplayMedia({video:{frameRate:{ideal:60}},audio:true});}catch(e){$('hs').textContent='Cancelado';return;}
+    curQ=Q[$('qual').value];
+    try{stream=await navigator.mediaDevices.getDisplayMedia({video:{width:{ideal:curQ.w},height:{ideal:curQ.h},frameRate:{ideal:curQ.fps,max:curQ.fps}},audio:true});}catch(e){$('hs').textContent='Cancelado';return;}
     const v=stream.getVideoTracks()[0];v.contentHint='motion';v.onended=stopShare;
     send({type:'sharing',active:true});names.forEach((_,id)=>offer(id));
     $('share').classList.add('hide');$('stop').classList.remove('hide');$('hs').textContent='Transmitiendo…';
@@ -115,7 +146,8 @@ if(isHost){
 else{
   $('join').classList.remove('hide');
   const qs=new URLSearchParams(location.search);$('room').value=(qs.get('room')||'').toUpperCase();$('name').value=localStorage.getItem('rc_name')||'';
-  let room='',pname='',joined=false,started=false,pc=null;
+  let room='',pname='',joined=false,started=false,pc=null,dc=null,useDC=false,seq=0,srv='…',p2p='';
+  const updLat=()=>{$('lat').textContent='srv '+srv+' ms'+(useDC&&p2p!==''?' · directo '+p2p+' ms':'');};
 
   /* ---- teclas configurables ---- */
   const ACTIONS=[
@@ -155,27 +187,37 @@ else{
     if(ws){ws.onclose=null;ws.close();}
     ws=new WebSocket(wsUrl('player'));
     ws.onopen=()=>send({type:'join',room,name:pname});
-    ws.onclose=()=>{if(!joined)return;$('wait').style.display='';$('wait').textContent='Reconectando…';$('v').srcObject=null;pc&&pc.close();pc=null;releaseLocal();setTimeout(connect,2000);};
+    ws.onclose=()=>{if(!joined)return;$('wait').style.display='';$('wait').textContent='Reconectando…';$('v').srcObject=null;pc&&pc.close();pc=null;useDC=false;dc=null;releaseLocal();setTimeout(connect,2000);};
     ws.onmessage=e=>{const m=JSON.parse(e.data);
       if(m.type==='error'){joined?($('wait').textContent=m.msg):($('jerr').textContent=m.msg);}
       else if(m.type==='joined'){joined=true;$('join').classList.add('hide');$('game').classList.remove('hide');$('slot').textContent='J'+m.slot;
         startInput();$('wait').textContent=m.hostOnline?'Esperando la pantalla del anfitrión…':'La app del anfitrión no está conectada…';}
       else if(m.type==='host'){$('wait').textContent=m.online?'Esperando la pantalla del anfitrión…':'La app del anfitrión se desconectó…';}
       else if(m.type==='sharing'&&!m.active){$('v').srcObject=null;$('wait').style.display='';$('wait').textContent='Esperando la pantalla del anfitrión…';}
-      else if(m.type==='pong')$('lat').textContent=Math.round(performance.now()-m.t)+' ms';
+      else if(m.type==='pong'){srv=Math.round(performance.now()-m.t);updLat();}
       else if(m.type==='signal')serial(()=>onSignal(m.data));
     };
   }
   $('go').onclick=()=>{
     room=$('room').value.trim();pname=$('name').value.trim();if(!room)return;
-    localStorage.setItem('rc_name',pname);$('jerr').textContent='';joined=false;connect();
+    localStorage.setItem('rc_name',pname);iceP=loadIce(room);$('jerr').textContent='';joined=false;connect();
   };
   async function onSignal(d){
     if(d.sdp&&d.sdp.type==='offer'){
-      pc&&pc.close();pc=new RTCPeerConnection(rtc);
+      await iceP;
+      pc&&pc.close();useDC=false;dc=null;pc=new RTCPeerConnection(rtc);
+      pc.ondatachannel=e=>{const ch=e.channel;dc=ch;
+        ch.onmessage=ev=>{let d;try{d=JSON.parse(ev.data);}catch{return;}
+          if(d.t==='ready'){useDC=true;sendState(cur);}else if(d.t==='down'){useDC=false;sendState(cur);}
+          else if(d.p!==undefined){p2p=Math.round(performance.now()-d.p);updLat();}};
+        ch.onclose=()=>{if(dc===ch)useDC=false;};};
+      pc.oniceconnectionstatechange=()=>{if(pc.iceConnectionState==='failed'){$('wait').style.display='';$('wait').textContent='No se pudo conectar el video (red/NAT). El anfitrión debe configurar TURN.';}};
       pc.onicecandidate=e=>e.candidate&&send({type:'signal',data:{candidate:e.candidate}});
-      pc.ontrack=e=>{try{e.receiver.playoutDelayHint=0;}catch{}try{e.receiver.jitterBufferTarget=0;}catch{}
-        $('v').srcObject=e.streams[0];$('wait').style.display='none';};
+      const ms=new MediaStream();
+      pc.ontrack=e=>{
+        if(e.track.kind==='video'){try{e.receiver.playoutDelayHint=0;}catch{}try{e.receiver.jitterBufferTarget=0;}catch{}}
+        else{try{e.receiver.jitterBufferTarget=60;}catch{}}
+        ms.addTrack(e.track);$('v').srcObject=ms;$('wait').style.display='none';};
       await pc.setRemoteDescription(d.sdp);await pc.setLocalDescription(await pc.createAnswer());
       send({type:'signal',data:{sdp:pc.localDescription}});
     }else if(d.candidate&&pc)await pc.addIceCandidate(d.candidate);
@@ -186,10 +228,12 @@ else{
   /* ---- entradas: ESTADO COMPLETO + latido (el host nunca depende de recibir el "soltar") ---- */
   const BTN=['UI.A','UI.B','UI.X','UI.Y','UI.LB','UI.RB','UI.LT','UI.RT','UI.Back','UI.Start','UI.LS','UI.RS','UI.DUp','UI.DDown','UI.DLeft','UI.DRight'];
   const kb={},gp={};let cur={},last='';
+  // Por DataChannel directo al anfitrión si está listo; si no, por el servidor
+  function sendState(m){if(useDC&&dc&&dc.readyState==='open')dc.send(JSON.stringify({q:++seq,s:m}));else send({type:'state',s:m});}
   function flush(){
     const m={};
     new Set([...Object.keys(kb),...Object.keys(gp)]).forEach(n=>{const v=Math.max(kb[n]||0,gp[n]||0);if(v>0.01)m[n]=+v.toFixed(2);});
-    const j=JSON.stringify(m);if(j===last)return;last=j;cur=m;send({type:'state',s:m});
+    const j=JSON.stringify(m);if(j===last)return;last=j;cur=m;sendState(m);
   }
   function releaseLocal(){for(const k in kb)delete kb[k];for(const k in gp)delete gp[k];last='';cur={};}
   function releaseAll(){for(const k in kb)delete kb[k];for(const k in gp)delete gp[k];last='?';flush();}
@@ -200,7 +244,9 @@ else{
     addEventListener('keyup',e=>{const k=lookup[e.code];if(!k)return;e.preventDefault();k.forEach(n=>delete kb[n]);flush();});
     addEventListener('blur',releaseAll);
     document.addEventListener('visibilitychange',()=>document.hidden&&releaseAll());
-    setInterval(()=>{if(last&&last!=='{}'&&last!=='?')send({type:'state',s:cur});},250);          // latido mientras hay algo pulsado
+    setInterval(()=>{if(!useDC&&last&&last!=='{}'&&last!=='?')send({type:'state',s:cur});},250);   // latido (servidor) mientras hay algo pulsado
+    setInterval(()=>{if(useDC&&dc&&dc.readyState==='open')dc.send(JSON.stringify({q:++seq,s:cur}));},100);   // latido directo: corrige paquetes perdidos
+    setInterval(()=>{if(useDC&&dc&&dc.readyState==='open')dc.send(JSON.stringify({p:performance.now()}));},1000);
     setInterval(()=>send({type:'ping',t:performance.now()}),2000);
     (function poll(){
       const pad=[...navigator.getGamepads()].find(g=>g&&g.connected);
