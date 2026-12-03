@@ -20,10 +20,10 @@ const authorized = (req, key) => {
 
 const server = http.createServer((req, res) => {
   let u = req.url.split('?')[0];
-  if (u === '/' || u === '/host') u = '/index.html';
+  if (u === '/' || u === '/host' || u === '/host/') u = '/index.html';
   const f = path.join(PUB, path.normalize(u));
   if (!f.startsWith(PUB) || !fs.existsSync(f) || fs.statSync(f).isDirectory()) { res.writeHead(404); return res.end('404'); }
-  res.writeHead(200, { 'Content-Type': MIME[path.extname(f)] || 'application/octet-stream' });
+  res.writeHead(200, { 'Content-Type': MIME[path.extname(f)] || 'application/octet-stream', 'Cache-Control': 'no-store' });
   fs.createReadStream(f).pipe(res);
 });
 

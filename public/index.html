@@ -27,7 +27,7 @@ a.lk{color:var(--t2);font-size:12px;cursor:pointer;text-decoration:underline}
   <input id="room" placeholder="Código de sala" maxlength="12" autocomplete="off" style="text-transform:uppercase;letter-spacing:3px">
   <input id="name" placeholder="Tu nombre" maxlength="20">
   <div class="err" id="jerr"></div><button class="p" id="go">Unirse</button>
-  <p><a class="lk" id="kopen0">Configurar teclas</a></p>
+  <p><a class="lk" id="kopen0">Configurar teclas</a> · <a class="lk" href="/host">Soy el anfitrión</a></p>
 </div></div>
 
 <div id="game" class="hide">
@@ -53,7 +53,7 @@ a.lk{color:var(--t2);font-size:12px;cursor:pointer;text-decoration:underline}
 </div></div>
 
 <script>
-const $=id=>document.getElementById(id), isHost=location.pathname==='/host';
+const $=id=>document.getElementById(id), isHost=/^\/host\/?$/.test(location.pathname);
 const rtc={iceServers:[{urls:'stun:stun.l.google.com:19302'}]};
 const wsUrl=r=>`${location.protocol==='https:'?'wss':'ws'}://${location.host}/ws?role=${r}`;
 let ws, chain=Promise.resolve();
@@ -65,15 +65,18 @@ if(isHost){
   $('hostui').classList.remove('hide');
   const peers=new Map(), names=new Map(); let stream=null, hkey=localStorage.getItem('rc_hostkey')||'';
   const draw=()=>{$('plist').innerHTML=[...names.values()].map(n=>`<li>J${n.slot} — ${n.name.replace(/</g,'&lt;')}</li>`).join('')||'<span class="m">Nadie conectado</span>'};
+  let everAuthed=false;
+  function showKey(msg){$('keyform').classList.remove('hide');$('hostmain').classList.add('hide');$('herr').textContent=msg||'';}
   function connectHost(){
     ws=new WebSocket(wsUrl('sharer'));
     ws.onopen=()=>send({type:'auth',key:hkey});
     ws.onclose=e=>{
-      if(e.code===4403){$('keyform').classList.remove('hide');$('hostmain').classList.add('hide');$('herr').textContent=hkey?'Clave incorrecta':'';localStorage.removeItem('rc_hostkey');}
-      else setTimeout(connectHost,2000);
+      if(e.code===4403){everAuthed=false;localStorage.removeItem('rc_hostkey');showKey(hkey?'Clave incorrecta':'');}
+      else if(everAuthed)setTimeout(connectHost,2000);                 // caída temporal: reconecta
+      else showKey('No se pudo conectar con el servidor. Revisa la clave e inténtalo de nuevo.');
     };
     ws.onmessage=e=>{const m=JSON.parse(e.data);
-      if(m.type==='room'){$('code').textContent=m.code;$('keyform').classList.add('hide');$('hostmain').classList.remove('hide');localStorage.setItem('rc_hostkey',hkey);}
+      if(m.type==='room'){everAuthed=true;$('code').textContent=m.code;$('keyform').classList.add('hide');$('hostmain').classList.remove('hide');localStorage.setItem('rc_hostkey',hkey);}
       else if(m.type==='host')$('hostApp').textContent=m.online?'App local conectada ✔':'App local NO conectada (abre RemoteController.exe)';
       else if(m.type==='peers'){
         peers.forEach(p=>p.close());peers.clear();names.clear();m.list.forEach(p=>names.set(p.id,p));draw();
@@ -103,7 +106,9 @@ if(isHost){
     $('share').classList.add('hide');$('stop').classList.remove('hide');$('hs').textContent='Transmitiendo…';
   };
   $('stop').onclick=stopShare;
-  $('hgo').onclick=()=>{hkey=$('hkey').value;$('herr').textContent='';connectHost();};
+  const enter=()=>{hkey=$('hkey').value;$('herr').textContent='Conectando…';connectHost();};
+  $('hgo').onclick=enter;$('hkey').onkeydown=e=>{if(e.key==='Enter')enter();};
+  if(!hkey)showKey('');   // el formulario se ve desde el inicio si no hay clave guardada
   connectHost();
 }
 /* ================= JUGADOR ================= */
